@@ -9,6 +9,8 @@
 #define CMD_ESCALATE_SELF 3
 #define CMD_GET_VERSION 4
 #define CMD_REGISTER_MANAGER 5
+#define CMD_ADD_DENY_UID 6
+#define CMD_REMOVE_DENY_UID 7
 
 #define LOG_TAG "NexusBridge"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -32,6 +34,25 @@ extern "C"
 JNIEXPORT jboolean JNICALL
 Java_com_nexussu_manager_core_NexusEngine_revokeUidAccess(JNIEnv *env, jobject thiz, jint uid) {
     int ret = prctl(NEXUSSU_PRCTL_MAGIC, CMD_REVOKE_UID, (unsigned long)uid, 0, 0);
+    return ret == 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+// NexusEngine.kt declares these as external and the kernel already handles
+// CMD_ADD_DENY_UID/CMD_REMOVE_DENY_UID (see kernel/apply.sh prctl hook), but
+// no native implementation existed here: toggling "Exclude Modifications"
+// (hide root from an app, e.g. a banking/payment or government app) called
+// into a JNI symbol that didn't exist and threw UnsatisfiedLinkError.
+extern "C"
+JNIEXPORT jboolean JNICALL
+Java_com_nexussu_manager_core_NexusEngine_addDenyUid(JNIEnv *env, jobject thiz, jint uid) {
+    int ret = prctl(NEXUSSU_PRCTL_MAGIC, CMD_ADD_DENY_UID, (unsigned long)uid, 0, 0);
+    return ret == 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C"
+JNIEXPORT jboolean JNICALL
+Java_com_nexussu_manager_core_NexusEngine_removeDenyUid(JNIEnv *env, jobject thiz, jint uid) {
+    int ret = prctl(NEXUSSU_PRCTL_MAGIC, CMD_REMOVE_DENY_UID, (unsigned long)uid, 0, 0);
     return ret == 0 ? JNI_TRUE : JNI_FALSE;
 }
 
