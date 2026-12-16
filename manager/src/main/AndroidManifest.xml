@@ -29,17 +29,31 @@
             </intent-filter>
         </activity>
 
-        <!-- Su Request Dialog Activity -->
+        <!-- Su Request Dialog Activity.
+             exported="false": only su.c's "am start" (running as root by this
+             point) and other privileged/shell callers can launch this.
+             It was previously exported="true" with no check that a request
+             actually came from su, which let ANY installed app launch this
+             exact grant dialog for its own UID and, on a single tap, get
+             silently added to the persistent root allowlist without ever
+             calling su. Root/shell "am start" is not blocked by
+             exported="false" (that restriction is enforced against ordinary
+             app-to-app Intents, not privileged shell/system callers), so the
+             legitimate flow still works. -->
         <activity
             android:name=".SuRequestActivity"
-            android:exported="true"
+            android:exported="false"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
-        <!-- NEW: Root Granted Notification Receiver -->
+        <!-- Root Granted Notification Receiver.
+             exported="false" for the same reason as above: this previously
+             let any app broadcast a spoofed "caller_uid" and have the
+             notification shown as if it were a real grant. su.c's
+             "am broadcast" runs as root and is unaffected. -->
         <receiver
             android:name=".core.RootGrantedReceiver"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="com.nexussu.manager.ROOT_GRANTED" />
             </intent-filter>
