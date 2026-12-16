@@ -32,7 +32,7 @@
         <hr style="margin: 40px 0; border-color: var(--border);">
 
         <h2>Method 2: Manual Source Injection</h2>
-        <p>If the automated script fails due to heavy ROM source modifications, manually patch the kernel using the following 12 steps.</p>
+        <p>If the automated script fails due to heavy ROM source modifications, manually patch the kernel using the following 13 steps.</p>
         
         <h3>Step 1: Core Engine Header</h3>
         <div class="code-window">
@@ -47,8 +47,7 @@
 + #include &lt;linux/fs.h&gt;
 + #include &lt;linux/utsname.h&gt;
 + 
-+ extern bool nexussu_is_granted(pid_t pid);
-+ extern void nexussu_set_granted(pid_t pid, bool granted);
++ extern bool nexussu_is_granted(kuid_t uid);
 + extern void nexussu_add_trusted_uid(uid_t uid);
 + extern void nexussu_revoke_trusted_uid(uid_t uid);
 + extern bool nexussu_stealth_check(const char *filename);
@@ -80,32 +79,39 @@
 +         new_creds->cap_bset = CAP_FULL_SET;
 +         new_creds->cap_ambient = CAP_FULL_SET;
 +         commit_creds(new_creds);
-+         nexussu_set_granted(current->pid, true);
++         current->nexussu_granted = true;
 +     }
 + }
 + #endif
             </code></pre>
         </div>
 
-        <h3>Step 2: Non-Intrusive Task Tracking (Zero KABI Breakage)</h3>
-        <p>To preserve binary compatibility with precompiled vendor drivers, task state is managed via a lightweight kernel hash map in <code>kernel/exit.c</code> on process exit.</p>
+        <h3>Step 2: Task Tracking Flag (Zero KABI Breakage)</h3>
+        <p>A single <code>bool</code> is added to <code>struct task_struct</code>. This is what tracks a per-process grant: <code>nexussu_escalate()</code> sets it on the current task, and it's what <code>avc.c</code>/<code>hooks.c</code> check afterwards &mdash; by then the task's uid is already 0, so the UID allowlist can no longer identify it.</p>
         <div class="code-window">
-            <div class="code-toolbar"><div class="code-info"><span class="file-badge">kernel/exit.c</span><span class="search-badge">🔍 Search: void do_exit(long code)</span></div></div>
+            <div class="code-toolbar"><div class="code-info"><span class="file-badge">include/linux/sched.h</span><span class="search-badge">🔍 Search: struct task_struct { ... pid_t pid;</span></div></div>
             <pre><code class="language-c">
-  /* At the top of the file: */
+  /* Inside struct task_struct, next to the existing pid_t pid; field: */
 <code class="diff-add">
-+ #include &lt;linux/nexussu.h&gt;
-</code>
-
-  /* Inside void do_exit(long code) */
-  /* Add at the very beginning of function: */
-<code class="diff-add">
-+ nexussu_set_granted(current->pid, false);
++ bool nexussu_granted;
 </code>
             </code></pre>
         </div>
 
-        <h3>Step 3: prctl Syscall Hook & Namespace Safety</h3>
+        <h3>Step 3: Non-Intrusive Task Tracking (Process Cleanup)</h3>
+        <p>The flag is cleared on process exit, since a freed and reused <code>task_struct</code> must not carry a stale grant forward.</p>
+        <div class="code-window">
+            <div class="code-toolbar"><div class="code-info"><span class="file-badge">kernel/exit.c</span><span class="search-badge">🔍 Search: void do_exit(long code)</span></div></div>
+            <pre><code class="language-c">
+  /* Inside void do_exit(long code) */
+  /* Add at the very beginning of function: */
+<code class="diff-add">
++ current->nexussu_granted = false;
+</code>
+            </code></pre>
+        </div>
+
+        <h3>Step 4: prctl Syscall Hook & Namespace Safety</h3>
         <div class="code-window">
             <div class="code-toolbar"><div class="code-info"><span class="file-badge">kernel/sys.c</span><span class="search-badge">🔍 Search: SYSCALL_DEFINE5(prctl</span></div></div>
             <pre><code class="language-c">
@@ -143,7 +149,7 @@
             </code></pre>
         </div>
 
-        <h3>Step 4: Execution Interception & Denylist Reporting</h3>
+        <h3>Step 5: Execution Interception & Denylist Reporting</h3>
         <div class="code-window">
             <div class="code-toolbar"><div class="code-info"><span class="file-badge">fs/exec.c</span><span class="search-badge">🔍 Search: prepare_bprm_creds</span></div></div>
             <pre><code class="language-c">
@@ -159,14 +165,14 @@
 +     if (nexussu_stealth_check(bprm->filename)) return -EACCES; 
 +     nexussu_report_deny_exec(current->pid); 
 + } 
-+ if (nexussu_is_granted(current->pid)) {
++ if (nexussu_is_granted(current_uid())) {
 +     nexussu_escalate();
 + }
 </code>
             </code></pre>
         </div>
 
-        <h3>Step 5: Low-Level VFS Stealth Resolution</h3>
+        <h3>Step 6: Low-Level VFS Stealth Resolution</h3>
         <p>Hooks lower-level lookup functions to cover <code>open</code>, <code>stat</code>, <code>access</code>, and <code>readlink</code> in a single choke point.</p>
         <div class="code-window">
             <div class="code-toolbar"><div class="code-info"><span class="file-badge">fs/namei.c & fs/stat.c</span><span class="search-badge">🔍 Search: filename_lookup & vfs_getattr_nosec</span></div></div>
@@ -188,7 +194,7 @@
             </code></pre>
         </div>
 
-        <h3>Step 6: Targeted Procfs Filtering</h3>
+        <h3>Step 7: Targeted Procfs Filtering</h3>
         <p>Filters procfs entries specifically inside sequence output functions without touching global I/O paths.</p>
         <div class="code-window">
             <div class="code-toolbar"><div class="code-info"><span class="file-badge">fs/namespace.c & fs/proc/task_mmu.c</span><span class="search-badge">🔍 Search: show_mountinfo & m_show</span></div></div>
@@ -210,36 +216,31 @@
             </code></pre>
         </div>
 
-        <h3>Step 7: Dynamic SELinux Bypass</h3>
+        <h3>Step 8: Dynamic SELinux Bypass</h3>
+        <p>These checks run for the lifetime of an already-escalated task, after its creds are already root, so they read the per-task flag from Step 2 rather than the UID allowlist.</p>
         <div class="code-window">
             <div class="code-toolbar"><div class="code-info"><span class="file-badge">security/selinux/avc.c</span><span class="search-badge">🔍 Search: avc_has_perm & avc_has_extended_perms</span></div></div>
             <pre><code class="language-c">
-  /* At the top of the file: */
-<code class="diff-add">
-+ #include &lt;linux/nexussu.h&gt;
-</code>
-
   /* Inside int avc_has_perm(...) and int avc_has_extended_perms(...) at top: */
 <code class="diff-add">
-+ if (nexussu_is_granted(current->pid)) return 0;
++ if (current->nexussu_granted) return 0;
 </code>
             </code></pre>
         </div>
 
-        <h3>Step 8: SELinux Context Spoofing</h3>
+        <h3>Step 9: SELinux Context Spoofing</h3>
         <div class="code-window">
             <div class="code-toolbar"><div class="code-info"><span class="file-badge">security/selinux/hooks.c</span><span class="search-badge">🔍 Search: selinux_getprocattr</span></div></div>
             <pre><code class="language-c">
   /* At the top of the file: */
 <code class="diff-add">
-+ #include &lt;linux/nexussu.h&gt;
 + #include &lt;linux/slab.h&gt;
 + #include &lt;linux/string.h&gt;
 </code>
 
   /* Inside static int selinux_getprocattr(...) at top: */
 <code class="diff-add">
-+ if (nexussu_is_granted(p->pid) && strcmp(name, "current") == 0) {
++ if (p->nexussu_granted && strcmp(name, "current") == 0) {
 +     *value = kstrdup("u:r:su:s0", GFP_KERNEL);
 +     if (*value == NULL) return -ENOMEM;
 +     return strlen("u:r:su:s0");
@@ -248,7 +249,7 @@
             </code></pre>
         </div>
 
-        <h3>Step 9: SELinux Enforce Stealth</h3>
+        <h3>Step 10: SELinux Enforce Stealth</h3>
         <div class="code-window">
             <div class="code-toolbar"><div class="code-info"><span class="file-badge">security/selinux/selinuxfs.c</span><span class="search-badge">🔍 Search: sel_read_enforce</span></div></div>
             <pre><code class="language-c">
@@ -260,7 +261,7 @@
             </code></pre>
         </div>
 
-        <h3>Step 10: Directory Enumeration Stealth</h3>
+        <h3>Step 11: Directory Enumeration Stealth</h3>
         <div class="code-window">
             <div class="code-toolbar"><div class="code-info"><span class="file-badge">fs/readdir.c</span><span class="search-badge">🔍 Search: filldir64</span></div></div>
             <pre><code class="language-c">
@@ -276,7 +277,7 @@
             </code></pre>
         </div>
 
-        <h3>Step 11: Kernel Version Scrubbing</h3>
+        <h3>Step 12: Kernel Version Scrubbing</h3>
         <div class="code-window">
             <div class="code-toolbar"><div class="code-info"><span class="file-badge">kernel/sys.c</span><span class="search-badge">🔍 Search: SYSCALL_DEFINE1(newuname</span></div></div>
             <pre><code class="language-c">
@@ -291,7 +292,7 @@
             </code></pre>
         </div>
 
-        <h3>Step 12: SELinux Write Protection & Namespace Check</h3>
+        <h3>Step 13: SELinux Write Protection & Namespace Check</h3>
         <div class="code-window">
             <div class="code-toolbar"><div class="code-info"><span class="file-badge">security/selinux/selinuxfs.c</span><span class="search-badge">🔍 Search: sel_write_enforce</span></div></div>
             <pre><code class="language-c">

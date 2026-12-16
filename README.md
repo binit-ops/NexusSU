@@ -69,7 +69,7 @@ If the automated `apply.sh` script fails due to heavy ROM source modifications, 
 * `fs/exec.c` (Credential escalation & denylist reporting)
 * `security/selinux/avc.c` (MAC bypass)
 * `security/selinux/hooks.c` (Context spoofing)
-* And 7 other files for stealth and state management.
+* And 8 other files for stealth and state management.
 
 Please refer to the full manual patching guide here: [Kernel Integration Guide](https://binit-ops.github.io/NexusSU/hooks.html)
 
