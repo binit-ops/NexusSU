@@ -208,6 +208,31 @@ data class GrantedApp(
     val isSystem: Boolean, val excludeMod: Boolean, val toggledOn: Boolean
 )
 
+// Common Indian payment and government app package names, used only to
+// pre-select matching installed apps for the "Exclude Modifications" bulk
+// action below. A package name that doesn't match anything installed is
+// simply ignored, and any app not listed here can still be excluded
+// individually from its own row. Package names change over time and vary
+// by build/flavor, so this list is a convenience, not a guarantee of
+// coverage, and the user should verify their own installed apps match.
+val KNOWN_PAYMENT_AND_GOV_PACKAGES = setOf(
+    // Payment / UPI apps
+    "net.one97.paytm",
+    "com.google.android.apps.nbu.paisa.user",
+    "com.phonepe.app",
+    "in.org.npci.upiapp",       // BHIM
+    "com.amazon.mShop.android.shopping", // Amazon Pay lives inside the main app on some builds
+    "in.amazon.mShop.android.shopping",
+    "com.mobikwik_new",
+    "com.freecharge.android",
+    // Government apps
+    "in.gov.umang.negd.g2c",    // UMANG
+    "in.gov.digilocker.android", // DigiLocker
+    "in.gov.uidai.mAadhaarPlus", // mAadhaar
+    "com.csccloud.epramaan",
+    "org.npci.aepsapp"
+)
+
 @Composable
 fun SuperuserScreen(isRootActive: Boolean) {
     val p = LocalNexusPalette.current
@@ -248,10 +273,33 @@ fun SuperuserScreen(isRootActive: Boolean) {
     }
 
     val filteredApps = apps.filter { it.isSystem == showSystem && it.name.contains(searchQuery, ignoreCase = true) }
+    val pendingPaymentExclusions = apps.filter { it.packageName in KNOWN_PAYMENT_AND_GOV_PACKAGES && !it.excludeMod }
 
     Column(Modifier.fillMaxSize()) {
         Text("Superuser", color = p.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(14.dp))
+
+        if (isRootActive && pendingPaymentExclusions.isNotEmpty()) {
+            OutlinedButton(
+                onClick = {
+                    val toExclude = pendingPaymentExclusions.toList()
+                    toExclude.forEach { app ->
+                        val idx = apps.indexOf(app)
+                        if (idx >= 0) apps[idx] = app.copy(excludeMod = true)
+                    }
+                    scope.launch(Dispatchers.IO) {
+                        toExclude.forEach { NexusEngine.saveDeniedUid(it.uid) }
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(context, "Hid root from ${toExclude.size} payment/government app(s)", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = p.accent),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Hide root from ${pendingPaymentExclusions.size} detected payment/government app(s)") }
+            Spacer(Modifier.height(14.dp))
+        }
         
         GlassCard(modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(16.dp)) {
             BasicTextField(
