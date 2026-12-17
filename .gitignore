@@ -62,3 +62,8 @@ captures/
 .tmp_versions/
 Module.symvers
 modules.order
+
+# Binaries written into src/main/assets/ by the preBuild Gradle tasks
+# (compileSuBinary, compileNexusDaemon, downloadBusyBox, prepareResetProp).
+# These are build output living in a source directory, not checked-in assets.
+manager/src/main/assets/

@@ -51,7 +51,15 @@ class MainActivity : ComponentActivity() {
             
             var darkTheme by remember { mutableStateOf(prefs.getBoolean("dark_theme", true)) }
             val savedAccentName = prefs.getString("accent_theme", AccentTheme.Nexus.name)
-            var accent by remember { mutableStateOf(AccentTheme.valueOf(savedAccentName ?: AccentTheme.Nexus.name)) }
+            // runCatching: a saved name that no longer matches an AccentTheme constant
+            // (e.g. after a future rename/removal) would otherwise throw
+            // IllegalArgumentException and crash the app on every launch.
+            var accent by remember {
+                mutableStateOf(
+                    savedAccentName?.let { name -> runCatching { AccentTheme.valueOf(name) }.getOrNull() }
+                        ?: AccentTheme.Nexus
+                )
+            }
             
             NexusSUTheme(darkTheme, accent) {
                 NexusSUApp(

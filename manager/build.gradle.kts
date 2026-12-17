@@ -154,38 +154,40 @@ tasks.register("downloadBusyBox") {
     }
 }
 
-// --- DOWNLOAD RESETPROP ---
-tasks.register("downloadResetProp") {
+// --- PREPARE RESETPROP ---
+// This used to download from https://github.com/nexussu/manager/raw/main/native/resetprop.bin,
+// which is not this project's repo and 404s, silently falling back to writing the literal
+// text "dummy" as resetprop.bin. That "binary" can't exec, so every resetprop call made by
+// nexussu_daemon's apply_spoof_props() (build.prop/fingerprint spoofing) failed silently with
+// no indication anywhere that prop-spoofing wasn't actually happening.
+//
+// Rather than point at another unverified third-party URL (bundling an arbitrary downloaded
+// binary into a rooting tool is its own supply-chain risk), this task looks for a real
+// resetprop binary the maintainer has vetted and placed at native/resetprop.bin and copies it
+// in; if it's missing, the build still succeeds but logs a clear warning instead of shipping
+// a binary that looks present but silently does nothing.
+tasks.register("prepareResetProp") {
+    val sourceFile = file("native/resetprop.bin")
     val outputDir = file("src/main/assets")
     val outputFile = file("$outputDir/resetprop.bin")
 
     outputs.file(outputFile)
+    if (sourceFile.exists()) inputs.file(sourceFile)
 
     doFirst {
         outputDir.mkdirs()
-        try {
-            val url = URL("https://github.com/nexussu/manager/raw/main/native/resetprop.bin")
-            val connection = url.openConnection() as HttpURLConnection
-            connection.requestMethod = "GET"
-            connection.connectTimeout = 15000
-            connection.readTimeout = 15000
-            connection.setRequestProperty("User-Agent", "NexusSU-Gradle-Build")
-            
-            if (connection.responseCode == 200) {
-                connection.inputStream.use { input ->
-                    outputFile.outputStream().use { output ->
-                        input.copyTo(output)
-                    }
-                }
-                println("[NexusSU] Successfully downloaded resetprop binary.")
-            } else {
-                 // Fallback to a dummy if download fails to prevent build crash
-                outputFile.writeText("dummy")
-            }
-            connection.disconnect()
-        } catch (e: Exception) {
-            // Fallback to a dummy if download fails
-            outputFile.writeText("dummy")
+        if (sourceFile.exists()) {
+            sourceFile.copyTo(outputFile, overwrite = true)
+            outputFile.setExecutable(true, false)
+            println("[NexusSU] Bundled resetprop binary from native/resetprop.bin.")
+        } else {
+            println(
+                "[NexusSU] WARNING: native/resetprop.bin not found. Skipping resetprop bundling " +
+                "-- property spoofing (apply_spoof_props in nexussu_daemon.c) will be a no-op " +
+                "until a real resetprop binary is placed at native/resetprop.bin. " +
+                "Not writing a placeholder file, since a fake binary that fails silently is " +
+                "worse than a build that's clearly missing one."
+            )
         }
     }
 }
@@ -194,5 +196,5 @@ tasks.named("preBuild").configure {
     dependsOn("compileSuBinary")
     dependsOn("compileNexusDaemon")
     dependsOn("downloadBusyBox")
-    dependsOn("downloadResetProp")
+    dependsOn("prepareResetProp")
 }
