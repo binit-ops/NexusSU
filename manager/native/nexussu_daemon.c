@@ -14,6 +14,9 @@
 #define CMD_RESET_MANAGER 10 // NEW: Missing define added
 
 #define MODULES_DIR "/data/adb/nexussu/modules"
+#define SAFEMODE_PATH "/data/adb/nexussu/safemode"
+#define BOOT_ATTEMPTS_PATH "/data/adb/nexussu/boot_attempts"
+#define MAX_BOOT_ATTEMPTS 3
 
 void apply_saved_root_grants() {
     FILE *file = fopen("/data/adb/nexussu/granted_uids.txt", "r");
@@ -124,6 +127,50 @@ void cleanup_removed_modules() {
     closedir(dir);
 }
 
+// Safe Mode: the manager UI's "Safe Mode" toggle just touches/removes this
+// marker file; this is what actually honors it by skipping module code.
+int is_safe_mode(void) {
+    return access(SAFEMODE_PATH, F_OK) == 0;
+}
+
+// Boot-loop protection. A broken module's service.sh or system.prop is the
+// most likely way a boot gets stuck, so the daemon keeps a persistent
+// counter of consecutive FAILED boots and, before running any module code,
+// checks whether it has climbed too high.
+//
+// The counter only goes up here; something else has to bring it back down
+// on a successful boot. The manager app's BootCompletedReceiver does that:
+// once BOOT_COMPLETED fires and stays up for a short settle delay, it
+// writes 0 back into BOOT_ATTEMPTS_PATH. So the counter only keeps
+// climbing across boots that never got that far -- i.e. actual bootloops.
+//
+// If it reaches MAX_BOOT_ATTEMPTS, this auto-enables safe mode (writing
+// "auto" instead of the empty marker the UI toggle writes, so the UI can
+// tell the two apart and explain what happened) and resets the counter to
+// 0, so it reacts once per loop instead of re-tripping forever.
+void check_boot_loop_protection(void) {
+    mkdir("/data/adb/nexussu", 0700); // best-effort; fine if it already exists
+
+    int attempts = 0;
+    FILE *f = fopen(BOOT_ATTEMPTS_PATH, "r");
+    if (f) {
+        if (fscanf(f, "%d", &attempts) != 1) attempts = 0;
+        fclose(f);
+    }
+    if (attempts < 0) attempts = 0;
+    attempts++;
+
+    if (attempts >= MAX_BOOT_ATTEMPTS) {
+        fprintf(stderr, "[nexussu] %d consecutive failed boots detected -- auto-enabling safe mode\n", attempts);
+        FILE *sf = fopen(SAFEMODE_PATH, "w");
+        if (sf) { fputs("auto", sf); fclose(sf); }
+        attempts = 0;
+    }
+
+    FILE *wf = fopen(BOOT_ATTEMPTS_PATH, "w");
+    if (wf) { fprintf(wf, "%d", attempts); fclose(wf); }
+}
+
 void isolate_pid(int pid) {
     char cmd[512];
     snprintf(cmd, sizeof(cmd), "nsenter -t %d -m -- sh -c 'cat /proc/%d/mounts | grep nexussu | cut -d \\  -f 2 | xargs -r umount -l 2>/dev/null' >/dev/null 2>&1 &", pid, pid);
@@ -174,10 +221,19 @@ int main(int argc, char *argv[]) {
     // Daemon does NOT register as manager. It runs as UID 0, so kernel allows it.
     prctl(NEXUSSU_PRCTL_MAGIC, CMD_ESCALATE_SELF, 0, 0, 0);
 
+    check_boot_loop_protection(); // NEW: auto-trip safe mode after repeated failed boots
+
     cleanup_removed_modules(); // NEW: Delete modules pending removal
     apply_saved_root_grants();
-    execute_module_scripts();
-    apply_module_props();
+    if (is_safe_mode()) {
+        // Root itself (grants + SELinux/stealth hooks, already applied via
+        // the kernel) stays usable in safe mode -- only third-party module
+        // code, the actual likely cause of a bootloop, is skipped.
+        fprintf(stderr, "[nexussu] safe mode active -- skipping module scripts and system.prop overlays\n");
+    } else {
+        execute_module_scripts();
+        apply_module_props();
+    }
     apply_spoof_props(); // NEW: Apply spoofed properties
     
     // Zero Battery Drain MagiskHide Loop

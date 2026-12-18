@@ -685,6 +685,10 @@ fun SettingsScreen(
     val engineVersion = remember { NexusEngine.getEngineVersion() }
     var systemlessHosts by remember { mutableStateOf(false) }
     var safeMode by remember { mutableStateOf(RootShell.execute("[ -f /data/adb/nexussu/safemode ] && echo 1 || echo 0").trim() == "1") }
+    // Distinguishes the daemon auto-enabling this (after detecting a
+    // bootloop) from the user flipping the toggle themselves, so the UI
+    // can explain which one happened instead of just showing it as "on".
+    var safeModeAutoTriggered by remember { mutableStateOf(safeMode && RootShell.isSafeModeAutoTriggered()) }
     var adbRoot by remember { mutableStateOf(NexusEngine.isAdbRootEnabled()) }
     var tempRoot by remember { mutableStateOf(RootShell.execute("mount | grep '/system/bin/su'").isBlank()) }
     
@@ -772,7 +776,16 @@ fun SettingsScreen(
                         if (isChecked) RootShell.execute("touch /data/adb/nexussu/safemode")
                         else RootShell.execute("rm -f /data/adb/nexussu/safemode")
                         safeMode = isChecked
+                        safeModeAutoTriggered = false
                     }
+                }
+                if (safeModeAutoTriggered) {
+                    Text(
+                        "Enabled automatically after repeated failed boots. Fix or remove the module that's causing it, then turn this off.",
+                        color = Color(0xFFFF9800),
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+                    )
                 }
             }
         }
