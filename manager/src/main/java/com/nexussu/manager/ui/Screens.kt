@@ -703,6 +703,43 @@ fun SettingsScreen(
         }
     }
 
+    // Export/import of the granted/denied UID lists (SAF), so a user's
+    // per-app root and "hide root from this app" choices can survive a
+    // reflash or move to another device instead of redoing every toggle.
+    val exportListsLauncher = rememberLauncherForActivityResult(contract = ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val json = NexusEngine.exportGrantDenyListsJson()
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
+                    withContext(Dispatchers.Main) { Toast.makeText(context, "Root lists exported", Toast.LENGTH_SHORT).show() }
+                } catch (e: Exception) {
+                    withContext(Dispatchers.Main) { Toast.makeText(context, "Export failed: ${e.message}", Toast.LENGTH_LONG).show() }
+                }
+            }
+        }
+    }
+    val importListsLauncher = rememberLauncherForActivityResult(contract = ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val json = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    val result = json?.let { NexusEngine.importGrantDenyListsJson(it) }
+                    withContext(Dispatchers.Main) {
+                        if (result != null) {
+                            val (grantedAdded, deniedAdded) = result
+                            Toast.makeText(context, "Imported $grantedAdded granted app(s), $deniedAdded hidden-from app(s)", Toast.LENGTH_LONG).show()
+                        } else {
+                            Toast.makeText(context, "That file isn't a NexusSU root-list export", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                } catch (e: Exception) {
+                    withContext(Dispatchers.Main) { Toast.makeText(context, "Import failed: ${e.message}", Toast.LENGTH_LONG).show() }
+                }
+            }
+        }
+    }
+
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.size(34.dp).clip(CircleShape).background(p.glassFill).border(1.dp, p.glassEdge, CircleShape).clickable(
@@ -813,6 +850,19 @@ fun SettingsScreen(
                 SettingsRow("Reboot to Recovery", "Restart into recovery mode", enabled = isRootActive) { scope.launch(Dispatchers.IO) { RootShell.execute("setprop sys.powerctl reboot,recovery") } }
                 Divider(color = p.glassEdge, thickness = 0.5.dp)
                 SettingsRow("Reboot to Bootloader", "Restart into fastboot mode", enabled = isRootActive) { scope.launch(Dispatchers.IO) { RootShell.execute("setprop sys.powerctl reboot,bootloader") } }
+            }
+        }
+
+        SectionLabel("Backup")
+        GlassCard {
+            Column {
+                SettingsRow("Export Root Lists", "Save granted & hidden-from apps to a file", enabled = isRootActive) {
+                    exportListsLauncher.launch("nexussu_root_lists.json")
+                }
+                Divider(color = p.glassEdge, thickness = 0.5.dp)
+                SettingsRow("Import Root Lists", "Merge granted & hidden-from apps from a file", enabled = isRootActive) {
+                    importListsLauncher.launch("application/json")
+                }
             }
         }
 
