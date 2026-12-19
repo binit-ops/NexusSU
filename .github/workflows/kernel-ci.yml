@@ -1,0 +1,40 @@
+name: Kernel patcher CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'kernel/**'
+      - '.github/workflows/kernel-ci.yml'
+  pull_request:
+    paths:
+      - 'kernel/**'
+      - '.github/workflows/kernel-ci.yml'
+  workflow_dispatch:
+
+jobs:
+  patcher-and-unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Generate mock kernel tree
+        run: kernel/tests/mock_kernel/gen_mock_kernel.sh "$RUNNER_TEMP/mock_kernel"
+
+      - name: Apply NexusSU kernel patches to the mock tree
+        run: |
+          cd kernel
+          bash apply.sh "$RUNNER_TEMP/mock_kernel"
+
+      - name: Run kernel_nexussu_state.c unit tests
+        run: kernel/tests/run_tests.sh
+
+      - name: Sanity-check docs/hooks.html step count matches apply.sh
+        run: |
+          applied_steps=$(grep -c '^echo "\[\*\] Step ' kernel/apply.sh)
+          doc_steps=$(grep -c '<h3>Step ' docs/hooks.html || true)
+          echo "apply.sh steps: $applied_steps, docs/hooks.html steps: $doc_steps"
+          if [ "$doc_steps" -ne 0 ] && [ "$applied_steps" -ne "$doc_steps" ]; then
+            echo "::warning::apply.sh has $applied_steps steps but docs/hooks.html documents $doc_steps -- check they're still in sync."
+          fi
