@@ -228,6 +228,60 @@ object NexusEngine {
         return uids.split("\n").mapNotNull { it.trim().toIntOrNull() }
     }
 
+    // --- Export / import of the grant & deny lists ---
+    // Lets a user carry their per-app root and "hide root from this app"
+    // choices across a reflash or a device migration, instead of having to
+    // redo every app's toggle by hand. The UI drives this through the
+    // Storage Access Framework (CreateDocument/GetContent), so this layer
+    // only deals in a JSON string.
+    fun exportGrantDenyListsJson(): String {
+        val obj = JSONObject()
+        obj.put("format_version", 1)
+        obj.put("exported_at", System.currentTimeMillis())
+        obj.put("granted_uids", org.json.JSONArray(getGrantedUids()))
+        obj.put("denied_uids", org.json.JSONArray(getDeniedUids()))
+        return obj.toString(2)
+    }
+
+    /**
+     * Merges the grant/deny lists from a previously exported JSON blob into
+     * the ones already on this device (it never removes an existing grant
+     * or denial, and never re-adds a UID that's already present, so this is
+     * safe to run more than once with the same file).
+     *
+     * Returns (grantedAdded, deniedAdded), or null if [json] isn't a blob
+     * this function produced.
+     */
+    fun importGrantDenyListsJson(json: String): Pair<Int, Int>? {
+        val obj = try { JSONObject(json) } catch (e: Exception) { return null }
+        if (!obj.has("granted_uids") && !obj.has("denied_uids")) return null
+
+        val existingGranted = getGrantedUids().toMutableSet()
+        val existingDenied = getDeniedUids().toMutableSet()
+        var grantedAdded = 0
+        var deniedAdded = 0
+
+        obj.optJSONArray("granted_uids")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val uid = arr.optInt(i, -1)
+                if (uid >= 0 && existingGranted.add(uid)) {
+                    saveGrantedUid(uid)
+                    grantedAdded++
+                }
+            }
+        }
+        obj.optJSONArray("denied_uids")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val uid = arr.optInt(i, -1)
+                if (uid >= 0 && existingDenied.add(uid)) {
+                    saveDeniedUid(uid)
+                    deniedAdded++
+                }
+            }
+        }
+        return Pair(grantedAdded, deniedAdded)
+    }
+
     // --- Modules ---
     fun getInstalledModules(): List<ModuleItem> {
         val modules = mutableListOf<ModuleItem>()
