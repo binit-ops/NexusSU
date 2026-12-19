@@ -4,6 +4,12 @@
     <!-- REQUIRED: Allows NexusSU to query installed applications to manage root permissions -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
+    <!-- REQUIRED: Lets BootCompletedReceiver clear the daemon's boot-loop
+         counter once a boot has actually succeeded (see that receiver and
+         nexussu_daemon.c's check_boot_loop_protection() for the full
+         picture). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
     <application
         android:name=".NexusApplication"
         android:allowBackup="false"
@@ -58,6 +64,20 @@
                 <action android:name="com.nexussu.manager.ROOT_GRANTED" />
             </intent-filter>
         </receiver>
-        
+
+        <!-- Boot-loop protection: clears the daemon's consecutive-failed-boot
+             counter once a boot actually succeeds (BootCompletedReceiver).
+             exported="true" because BOOT_COMPLETED is a protected system
+             broadcast, so only the system itself can send it and no
+             unexported-style spoofing risk applies here the way it did for
+             SuRequestActivity/RootGrantedReceiver above. -->
+        <receiver
+            android:name=".core.BootCompletedReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
     </application>
 </manifest>

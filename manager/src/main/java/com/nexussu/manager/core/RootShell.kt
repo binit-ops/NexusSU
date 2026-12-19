@@ -150,4 +150,23 @@ object RootShell {
         val cmd = "rm -f $basePath/remove && echo 'SUCCESS'"
         return execute(cmd).contains("SUCCESS")
     }
+
+    // Boot-loop protection: the daemon increments /data/adb/nexussu/boot_attempts
+    // on every start, before running any module code, and auto-enables safe
+    // mode if it sees too many consecutive un-recovered boots. This is the
+    // other half of that: called once a boot has actually succeeded, so the
+    // counter only ever reflects consecutive FAILURES rather than climbing
+    // forever on a perfectly healthy device.
+    fun clearBootLoopCounter(): Boolean {
+        return execute("echo 0 > /data/adb/nexussu/boot_attempts && echo 'SUCCESS'").contains("SUCCESS")
+    }
+
+    // Distinguishes the daemon auto-enabling safe mode (after a detected
+    // bootloop) from the user enabling it themselves via the toggle, so the
+    // UI can explain which one happened. See nexussu_daemon.c's
+    // check_boot_loop_protection(), which writes "auto" into this file
+    // instead of the empty marker the manual toggle writes.
+    fun isSafeModeAutoTriggered(): Boolean {
+        return execute("[ -f /data/adb/nexussu/safemode ] && cat /data/adb/nexussu/safemode").trim() == "auto"
+    }
 }
