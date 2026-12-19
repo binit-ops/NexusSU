@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexussu.manager.core.NexusEngine
+import com.nexussu.manager.data.AuditLogger
 import com.nexussu.manager.ui.AccentTheme
 import com.nexussu.manager.ui.LocalNexusPalette
 import com.nexussu.manager.ui.MonoFont
@@ -86,6 +87,7 @@ class SuRequestActivity : ComponentActivity() {
                             } else {
                                 NexusEngine.saveGrantedUid(callerUid)
                             }
+                            AuditLogger.record(applicationContext, callerUid, packageName, appName, "GRANTED")
                             createResponseFile(pin, pid)
                             Handler(Looper.getMainLooper()).post { finish() }
                         }.start()
@@ -95,6 +97,7 @@ class SuRequestActivity : ComponentActivity() {
                             if (!isTimeBoxed && rememberChoice) {
                                 NexusEngine.saveDeniedUid(callerUid)
                             }
+                            AuditLogger.record(applicationContext, callerUid, packageName, appName, "DENIED")
                             createResponseFile("0", pid)
                             Handler(Looper.getMainLooper()).post { finish() }
                         }.start()
