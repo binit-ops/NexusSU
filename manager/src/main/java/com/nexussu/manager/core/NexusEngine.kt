@@ -336,23 +336,36 @@ object NexusEngine {
     }
 
     // --- Module Updates ---
+    // A module's update.json is self-reported by the module itself (not
+    // pinned to any trusted source the way GitHub releases are for the
+    // manager's own updates), and installing it runs customize.sh/
+    // install.sh as root -- so this is a real supply-chain path if an
+    // update URL is ever MITM'd. Two defenses, both enforced here rather
+    // than left to the caller: reject anything not served over HTTPS (no
+    // silent downgrade to a plaintext connection an attacker on the
+    // network could tamper with), and carry through an optional sha256 the
+    // module publisher can supply so the caller can verify the downloaded
+    // zip matches before installing it (see verifyModuleZipSha256()).
     suspend fun checkModuleUpdate(updateJsonUrl: String): ModuleUpdate? {
         return withContext(Dispatchers.IO) {
             try {
+                if (!updateJsonUrl.startsWith("https://", ignoreCase = true)) return@withContext null
+
                 val url = URL(updateJsonUrl)
                 val connection = url.openConnection() as HttpURLConnection
                 connection.requestMethod = "GET"
                 connection.connectTimeout = 5000
                 connection.readTimeout = 5000
-                
+
                 if (connection.responseCode == 200) {
                     val response = connection.inputStream.bufferedReader().use { it.readText() }
                     val json = JSONObject(response)
                     val versionCode = json.optInt("versionCode", 0)
                     val zipUrl = json.optString("zipUrl", "")
                     val changelog = json.optString("changelog", "")
-                    if (versionCode > 0 && zipUrl.isNotBlank()) {
-                        return@withContext ModuleUpdate(versionCode, zipUrl, changelog)
+                    val sha256 = json.optString("sha256", "").trim().lowercase().ifBlank { null }
+                    if (versionCode > 0 && zipUrl.isNotBlank() && zipUrl.startsWith("https://", ignoreCase = true)) {
+                        return@withContext ModuleUpdate(versionCode, zipUrl, changelog, sha256)
                     }
                 }
                 null
@@ -361,6 +374,34 @@ object NexusEngine {
             }
         }
     }
+
+    /**
+     * Verifies a downloaded module update zip against the sha256
+     * [ModuleUpdate] carried (if the module's update.json supplied one).
+     *
+     * Returns true when there's nothing to check against (no hash was
+     * published) -- this is a best-effort upgrade for modules that opt in
+     * to publishing one, not a hard requirement that would break every
+     * module that predates it -- and otherwise only when the file's actual
+     * hash matches.
+     */
+    fun verifyModuleZipSha256(file: File, expectedSha256: String?): Boolean {
+        if (expectedSha256.isNullOrBlank()) return true
+        return try {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer = ByteArray(8192)
+                var read: Int
+                while (input.read(buffer).also { read = it } != -1) {
+                    digest.update(buffer, 0, read)
+                }
+            }
+            val actual = digest.digest().joinToString("") { "%02x".format(it) }
+            actual.equals(expectedSha256, ignoreCase = true)
+        } catch (e: Exception) {
+            false
+        }
+    }
 }
 
-data class ModuleUpdate(val versionCode: Int, val zipUrl: String, val changelog: String)
+data class ModuleUpdate(val versionCode: Int, val zipUrl: String, val changelog: String, val sha256: String? = null)

@@ -1,5 +1,6 @@
 package com.nexussu.manager.ui
 
+import com.nexussu.manager.core.ModuleUpdate
 import com.nexussu.manager.core.NexusEngine
 import com.nexussu.manager.core.RootShell
 import com.nexussu.manager.core.UpdateChecker
@@ -473,7 +474,7 @@ fun ModuleScreen(isRootActive: Boolean) {
     var showInstallLog by remember { mutableStateOf(false) }
     var installLogContent by remember { mutableStateOf("") }
     
-    val moduleUpdates = remember { mutableStateMapOf<String, String>() }
+    val moduleUpdates = remember { mutableStateMapOf<String, ModuleUpdate>() }
 
     LaunchedEffect(Unit) {
         if (!isRootActive) return@LaunchedEffect
@@ -488,7 +489,7 @@ fun ModuleScreen(isRootActive: Boolean) {
                     val update = NexusEngine.checkModuleUpdate(module.updateJson)
                     if (update != null && update.versionCode > module.versionCode) {
                         withContext(Dispatchers.Main) {
-                            moduleUpdates[module.id] = update.zipUrl
+                            moduleUpdates[module.id] = update
                         }
                     }
                 }
@@ -572,19 +573,36 @@ fun ModuleScreen(isRootActive: Boolean) {
                                             interactionSource = remember { MutableInteractionSource() },
                                             indication = null
                                         ) {
-                                            val zipUrl = moduleUpdates[m.id] ?: return@clickable
+                                            val update = moduleUpdates[m.id] ?: return@clickable
                                             isInstalling = true
                                             scope.launch(Dispatchers.IO) {
                                                 val cacheFile = File(context.cacheDir, "module_update.zip")
                                                 try {
-                                                    val url = java.net.URL(zipUrl)
+                                                    val url = java.net.URL(update.zipUrl)
                                                     val conn = url.openConnection() as java.net.HttpURLConnection
                                                     conn.connect()
                                                     java.io.FileOutputStream(cacheFile).use { output -> conn.inputStream.copyTo(output) }
-                                                    
+
+                                                    // Before running the module's (possibly updated)
+                                                    // customize.sh/install.sh as root, verify the download
+                                                    // against the sha256 the module published in its
+                                                    // update.json, if it published one. If it didn't, we
+                                                    // still proceed (this is opt-in, not every module out
+                                                    // there supplies a hash yet) but a mismatch against one
+                                                    // that WAS published means the download is corrupted or
+                                                    // tampered with, and must not be installed.
+                                                    if (!NexusEngine.verifyModuleZipSha256(cacheFile, update.sha256)) {
+                                                        cacheFile.delete()
+                                                        withContext(Dispatchers.Main) {
+                                                            isInstalling = false
+                                                            Toast.makeText(context, "Update verification failed -- download doesn't match the published checksum. Not installed.", Toast.LENGTH_LONG).show()
+                                                        }
+                                                        return@launch
+                                                    }
+
                                                     val success = RootShell.installModule(cacheFile.absolutePath)
                                                     cacheFile.delete()
-                                                    
+
                                                     withContext(Dispatchers.Main) {
                                                         isInstalling = false
                                                         if (success) {
@@ -596,6 +614,7 @@ fun ModuleScreen(isRootActive: Boolean) {
                                                         }
                                                     }
                                                 } catch (e: Exception) {
+                                                    cacheFile.delete()
                                                     withContext(Dispatchers.Main) {
                                                         isInstalling = false
                                                         Toast.makeText(context, "Download failed.", Toast.LENGTH_SHORT).show()
