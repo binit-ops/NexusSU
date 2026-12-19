@@ -31,14 +31,18 @@ int get_caller_uid() {
     return uid;
 }
 
-void log_access(int caller_uid) {
+// action is e.g. "GRANTED" or "DENIED". Previously this only ever got
+// called on the success path (as log_access(uid), with no action at all),
+// so a denied or timed-out su request left no trace anywhere -- an actual
+// audit trail needs the failures recorded too, not just the successes.
+void log_event(int caller_uid, const char *action) {
     FILE *file = fopen(LOG_PATH, "a");
     if (file) {
         time_t now = time(NULL);
         struct tm *t = localtime(&now);
         char time_str[64];
         strftime(time_str, sizeof(time_str), "%Y-%m-%d %H:%M:%S", t);
-        fprintf(file, "[%s] UID=%d PID=%d\n", time_str, caller_uid, getpid());
+        fprintf(file, "[%s] UID=%d PID=%d ACTION=%s\n", time_str, caller_uid, getpid(), action);
         fclose(file);
     }
 }
@@ -118,6 +122,11 @@ int main(int argc, char *argv[]) {
 
         if (!granted) {
             fprintf(stderr, "su: request denied or timed out.\n");
+            // getuid() here is still the original caller's own uid (we
+            // haven't re-exec'd as root), unlike the success path below
+            // where get_caller_uid() has to look it up from /proc because
+            // by then the process itself is already UID 0.
+            log_event(getuid(), "DENIED");
             return 1;
         }
 
@@ -130,7 +139,7 @@ int main(int argc, char *argv[]) {
 
     // We have root!
     int caller_uid = get_caller_uid();
-    log_access(caller_uid);
+    log_event(caller_uid, "GRANTED");
     notify_manager(caller_uid);
 
     unsetenv("NEXUSSU_REQUESTED");

@@ -3,6 +3,9 @@ package com.nexussu.manager.ui
 import com.nexussu.manager.core.NexusEngine
 import com.nexussu.manager.core.RootShell
 import com.nexussu.manager.core.UpdateChecker
+import com.nexussu.manager.data.AuditLogEntity
+import com.nexussu.manager.data.AuditLogger
+import com.nexussu.manager.data.AppDatabase
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -288,7 +291,10 @@ fun SuperuserScreen(isRootActive: Boolean) {
                         if (idx >= 0) apps[idx] = app.copy(excludeMod = true)
                     }
                     scope.launch(Dispatchers.IO) {
-                        toExclude.forEach { NexusEngine.saveDeniedUid(it.uid) }
+                        toExclude.forEach {
+                            NexusEngine.saveDeniedUid(it.uid)
+                            AuditLogger.record(context, it.uid, it.packageName, it.name, "HIDDEN_FROM_APP")
+                        }
                         withContext(Dispatchers.Main) {
                             Toast.makeText(context, "Hid root from ${toExclude.size} payment/government app(s)", Toast.LENGTH_SHORT).show()
                         }
@@ -328,17 +334,19 @@ fun SuperuserScreen(isRootActive: Boolean) {
             } else {
                 LazyColumn(Modifier.fillMaxSize()) {
                     itemsIndexed(filteredApps, key = { _, app -> app.packageName }) { index, app ->
-                        AppRow(app = app, isRootActive = isRootActive, onToggleRoot = { checked -> 
+                        AppRow(app = app, isRootActive = isRootActive, onToggleRoot = { checked ->
                             val idx = apps.indexOf(app)
                             if (idx >= 0) apps[idx] = app.copy(toggledOn = checked)
                             scope.launch(Dispatchers.IO) {
                                 if (checked) NexusEngine.saveGrantedUid(app.uid) else NexusEngine.removeGrantedUid(app.uid)
+                                AuditLogger.record(context, app.uid, app.packageName, app.name, if (checked) "GRANTED" else "REVOKED")
                             }
                         }, onToggleExclude = { checked ->
                             val idx = apps.indexOf(app)
                             if (idx >= 0) apps[idx] = app.copy(excludeMod = checked)
                             scope.launch(Dispatchers.IO) {
                                 if (checked) NexusEngine.saveDeniedUid(app.uid) else NexusEngine.removeDeniedUid(app.uid)
+                                AuditLogger.record(context, app.uid, app.packageName, app.name, if (checked) "HIDDEN_FROM_APP" else "UNHIDDEN")
                             }
                         })
                         if (index < filteredApps.lastIndex) Divider(color = p.glassEdge, thickness = 0.5.dp)
@@ -382,9 +390,17 @@ fun AppRow(app: GrantedApp, isRootActive: Boolean, onToggleRoot: (Boolean) -> Un
 @Composable
 fun LogScreen(isRootActive: Boolean) {
     val p = LocalNexusPalette.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val logs = remember { mutableStateListOf<String>() }
     val listState = rememberLazyListState()
+    // "Live" is the raw su-invocation tail this screen always showed;
+    // "History" is the structured, per-app audit trail (AuditLogEntity) --
+    // every grant/deny/revoke/hide decision, with an app name, instead of
+    // just a bare UID in a text file.
+    var showHistory by remember { mutableStateOf(false) }
+    val auditLog by remember { AppDatabase.getDatabase(context.applicationContext).auditLogDao().getRecent() }
+        .collectAsState(initial = emptyList())
 
     DisposableEffect(Unit) {
         var process: Process? = null
@@ -423,7 +439,7 @@ fun LogScreen(isRootActive: Boolean) {
 
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
-            Text("Root Access Logs", color = p.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(if (showHistory) "Audit Trail" else "Root Access Logs", color = p.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             Box(
                 Modifier.clip(CircleShape).background(p.glassFill).clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -431,18 +447,36 @@ fun LogScreen(isRootActive: Boolean) {
                     enabled = isRootActive
                 ) {
                     scope.launch(Dispatchers.IO) {
-                        RootShell.execute("rm -f /data/adb/nexussu/logs.txt")
-                        withContext(Dispatchers.Main) { logs.clear() }
+                        if (showHistory) {
+                            AppDatabase.getDatabase(context.applicationContext).auditLogDao().clear()
+                        } else {
+                            RootShell.execute("rm -f /data/adb/nexussu/logs.txt")
+                            withContext(Dispatchers.Main) { logs.clear() }
+                        }
                     }
                 }.padding(8.dp)
             ) {
                 Text("Clear", color = if (isRootActive) p.accent else p.dim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
         }
-        
+
+        GlassSegmented(listOf("Live", "History"), if (showHistory) 1 else 0, onSelect = { showHistory = it == 1 })
+        Spacer(Modifier.height(14.dp))
+
         GlassCard(modifier = Modifier.fillMaxSize()) {
             if (!isRootActive) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Root not available.", color = p.dim, fontSize = 13.sp, fontFamily = MonoFont) }
+            } else if (showHistory) {
+                if (auditLog.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No grant/deny/hide decisions recorded yet.", color = p.dim, fontSize = 13.sp, fontFamily = MonoFont) }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(auditLog, key = { it.id }) { entry -> AuditLogRow(entry) }
+                    }
+                }
             } else if (logs.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Waiting for root requests...", color = p.dim, fontSize = 13.sp, fontFamily = MonoFont) }
             } else {
@@ -457,6 +491,33 @@ fun LogScreen(isRootActive: Boolean) {
                 }
             }
         }
+    }
+}
+
+@Composable
+fun AuditLogRow(entry: AuditLogEntity) {
+    val p = LocalNexusPalette.current
+    val actionColor = when (entry.action) {
+        "GRANTED" -> p.accent
+        "DENIED" -> Color(0xFFFF5252)
+        "REVOKED" -> Color(0xFFFF9800)
+        "HIDDEN_FROM_APP" -> Color(0xFF42A5F5)
+        else -> p.dim
+    }
+    val timeStr = remember(entry.timestamp) {
+        java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(entry.timestamp))
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = entry.appName.ifBlank { "UID ${entry.uid}" },
+                color = p.ink, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(entry.action.replace('_', ' '), color = actionColor, fontSize = 11.sp, fontFamily = MonoFont, fontWeight = FontWeight.Bold)
+        }
+        Text(timeStr, color = p.dim, fontSize = 10.sp, fontFamily = MonoFont)
     }
 }
 
@@ -822,7 +883,11 @@ fun SettingsScreen(
                 SettingsRow("Clear Root Logs", "Delete all stored su request logs", enabled = isRootActive) { scope.launch(Dispatchers.IO) { RootShell.execute("rm -f /data/adb/nexussu/logs.txt") } }
                 Divider(color = p.glassEdge, thickness = 0.5.dp)
                 SettingsRow("Reset Superuser List", "Revoke all granted root permissions", enabled = isRootActive) {
-                    scope.launch(Dispatchers.IO) { NexusEngine.clearAllRootGrants() }
+                    scope.launch(Dispatchers.IO) {
+                        val revokedUids = NexusEngine.getGrantedUids()
+                        NexusEngine.clearAllRootGrants()
+                        revokedUids.forEach { AuditLogger.record(context, it, "", "", "REVOKED") }
+                    }
                     Toast.makeText(context, "All root permissions revoked", Toast.LENGTH_SHORT).show()
                 }
                 Divider(color = p.glassEdge, thickness = 0.5.dp)
